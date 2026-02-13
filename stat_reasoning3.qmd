@@ -1,0 +1,380 @@
+---
+title: "stat_reasoning3"
+author: "Peter Nelson"
+format: pdf
+editor: visual
+---
+
+# set up
+
+Read in requisite libraries
+
+```{r}
+#| results: hide
+#| fig-show: hide
+#| warning: false
+#| message: false
+
+library(brms) # for statistics
+library(tidyverse) # for data wrangling
+library(dagitty) # for drawing DAGs
+library(ggdag) # for printing DAGs
+
+# a function to scale and center. from rethinking package
+standardize <- function(x) {
+    x <- scale(x)
+    z <- as.numeric(x)
+    attr(z,"scaled:center") <- attr(x,"scaled:center")
+    attr(z,"scaled:scale") <- attr(x,"scaled:scale")
+    return(z)
+}
+```
+
+# 1. DAGs
+
+Recreate the DAG from the README on [dagitty.net](https://dagitty.net).
+
+### Q1.1 Make a DAG
+
+README should add: Load two additional libraries, `dagitty` and `ggdag` (there are, apparently, other ways to achieve something similar, but you're on your own figuring those out). Once you've stumbled your way through the nightmare that is dagitty.net, you can copy the code in the window on the right. Paste that code into a {r} code chunk, enclose it in single quotes (' '), and apply the `dagitty()` function. See the code below for an example. You can then plot the DAG using `ggdag`.
+
+**What** is the significance, if any, of the circled 'U' in the DAG we're supposed to recreate?!
+
+```{r}
+dag1 <-
+dagitty('dag {
+bb="0,0,1,1"
+A [adjusted,pos="0.455,0.133"]
+B [pos="0.457,0.560"]
+C [pos="0.668,0.365"]
+U [pos="0.246,0.343"]
+X [pos="0.249,0.691"]
+Y [pos="0.670,0.688"]
+A -> C
+A -> U
+C -> B
+C -> Y
+U -> B
+U -> X
+X -> Y
+}')
+
+ggdag(dag1)
+```
+
+### Q1.2 Identify forks
+
+-   U\<-A-\>C
+
+-   X\<-U-\>B
+
+-   B\<-C-\>Y
+
+### Q1.3 Identify colliders
+
+-   U-\>B\<-C
+
+-   X-\>Y\<-C
+
+### Q1.4 Modify the DAG
+
+Modify the DAG to include the variable V, an unobserved cause of C and Y: C ← V → Y.
+
+DAG is no longer Markovian?
+
+```{r}
+dag2 <-
+dagitty('dag {
+bb="0,0,1,1"
+A [adjusted,pos="0.455,0.133"]
+B [pos="0.457,0.560"]
+C [pos="0.668,0.365"]
+U [pos="0.246,0.343"]
+X [pos="0.249,0.691"]
+Y [pos="0.670,0.688"]
+V [latent, pos="0.850,0.365"]
+A -> C
+A -> U
+C -> B
+C -> Y
+U -> B
+U -> X
+X -> Y
+V -> C
+V -> Y
+}')
+
+ggdag(dag2)
+```
+
+### Q1.5 Identify paths
+
+How many paths link X to Y?
+
+Four:
+
+-   X\<-U-\>B\<-C-\>Y
+
+-   X\<-U-\>B\<-C\<-V-\>Y
+
+-   X\<-U\<-A-\>C-\>Y
+
+-   X\<-U\<-A-\>C\<-V-\>Y
+
+### Q1.6 Identify open backdoor paths
+
+The paths connecting V to Y and C are problematic: It isn't clear to me how you'd be able to account for the effect of V on Y.
+
+-   V-\>C-\>Y
+
+-   V-\>Y
+
+### Q1.7 Identify variables to close the backdoor(s)
+
+Given what you just wrote about paths to close, which variables should you condition on to estimate the direct effect of X on Y in your new DAG?
+
+V
+
+# 2. Foxes: Regression practice informed by DAGs
+
+Load and examine urban fox data.
+
+```{r}
+foxes <- read.csv('https://raw.githubusercontent.com/rmcelreath/rethinking/refs/heads/master/data/foxes.csv', sep = ';')
+?foxes
+head(foxes)
+glimpse(foxes) # each row is an individual fox, each a member of a group (size: from 2-8)
+range(foxes$groupsize)
+```
+
+The objective of the model we will develop is to understand the effect of these variables on fox weight.
+
+### Q2.1 Identify the fundamental relations in the fox DAG
+
+fork
+
+-   groupsize \<- avefood -\> weight
+
+pipe
+
+-   area -\> avefood -\> weight
+
+-   avefood -\> groupsize -\> weight
+
+-   area -\> avefood -\> groupsize
+
+collider
+
+-   avefood -\> weight \<- groupsize (not sure this is a *collider* as weight is our response variable)
+
+## Total causal influence of area on weight
+
+-   Standardize the weight to mean = 0 and sd = 1.
+
+-   Simulate from some priors for a linear regression with intercept *alpha* and slope *beta*: *alpha* \~ Gaussian(0, 0.2), *beta* \~ Gaussian(0, 2)
+
+-   Plot the priors.
+
+```{r}
+# standardize weight to mean 0 and sd 1
+fox_dat <- foxes %>%
+  as_tibble() %>%
+  select(area, avgfood, weight, groupsize) %>%
+  mutate(across(everything(), standardize))
+
+# simulate priors
+n <- 1000
+priorsims <- tibble(group = seq_len(n),
+       alpha = rnorm(n, 0, 0.2), # prior for alpha
+       beta = rnorm(n, 0, 2)) %>% # prior for beta
+  expand(nesting(group, alpha, beta), # the expand function gives us all possible combinations of the arguments
+         area = seq(from = -2, to = 2, length.out = 100)) %>% # set up a range of areas
+  mutate(weight = alpha + beta * area) # calculate weight from the parameters and area
+
+# plot
+ggplot(priorsims, aes(x = area, y = weight, group = group)) +
+  geom_line(alpha = 1 / 10) +
+  labs(x = "Standardized Area", y = "Standardized Weight")
+```
+
+### Q2.2 Minimum fox weight
+
+For a small but mature fox? There's probably a difference between males and females, but I'll guess 7.5 kg to be somewhere between the two.
+
+### Q2.3 Maximum fox weight
+
+10.2 kg
+
+### Q2.4 Modify simulation plot
+
+*Remake your prior predictive simulation plot and add two horizontal lines, one each for the minimum and maximum weights that you just provided. Before plotting, make sure to standardize your values in kg so that they are plotted as centered values in units of standard deviation (i.e., subtract the mean and divide by the standard deviation of foxes\$weight).*
+
+```{r}
+sml <- (7.5 - mean(foxes$weight))/sd(foxes$weight)
+lrg <- (10.2 - mean(foxes$weight))/sd(foxes$weight)
+
+p <-
+  ggplot(priorsims, aes(x = area, y = weight, group = group)) +
+  geom_line(alpha = 1 / 10) +
+  labs(x = "Standardized Area", y = "Standardized Weight")
+
+p + geom_hline(yintercept = lrg) + geom_hline(yintercept = sml)
+
+# Seems I wildly over-estimated the weight of a fox! And looking up 'red fox weight', it seems 4 to 8 kg should be better for foxes from England... 
+
+sml2 <- (4 - mean(foxes$weight))/sd(foxes$weight)
+lrg2 <- (8 - mean(foxes$weight))/sd(foxes$weight)
+
+p + geom_hline(yintercept = c(sml, lrg), linetype = "dashed", color = "grey") +
+  geom_hline(yintercept = c(sml2, lrg2), color = "blue")
+
+# We're not supposed to take our data into account here (though it's plain that this is still an over-estimation); it'll be interesting to see how this plays out!
+```
+
+### Q2.5 Evaluate prior predictive simulation
+
+If our priors were very close to reality, then I'd expect these max and min lines to be equidistant, above and below 0. However, these priors were chosen without any regard to the actual data, and the first pair of max and min weights are quite a bit larger (higher) than the mean estimated from the priors. The second pair is quite a bit closer to spanning the origin, so...I'm expecting pretty decent results.
+
+### Q2.6 Refine priors
+
+*Remake and plot a set of prior simulations that use priors you think are reasonable (adjusting the code from above would work well for this). Be sure to include the minimum and maximum fox weights that you expect. You can iterate on this a few times (simulate, plot, adjust, etc.) until you arrive at priors that make sense to you.*
+
+I didn't think we were supposed to do this!
+
+```{r}
+# plot a revised set of prior simulations
+priorsims2 <- tibble(group = seq_len(n),
+       alpha = rnorm(n, 1.5, 0.3), # prior for alpha, boosted mean 0 -> 1.5, sd 0.2 -> 0.3
+       beta = rnorm(n, 0, 2)) %>% # prior for beta
+  expand(nesting(group, alpha, beta), # the expand function gives us all possible combinations of the arguments
+         area = seq(from = -2, to = 2, length.out = 100)) %>% # set up a range of areas
+  mutate(weight = alpha + beta * area) # calculate weight from the parameters and area
+
+p2 <-
+  ggplot(priorsims2, aes(x = area, y = weight, group = group)) +
+  geom_line(alpha = 1 / 10) +
+  labs(x = "Standardized Area", y = "Standardized Weight")
+
+p2 + geom_hline(yintercept = c(sml2, lrg2), color = "red")
+```
+
+## Run models
+
+*Run a model predicting average food as a function of area. Modify the code for the priors below to match the priors you just chose.*
+
+```{r}
+food_on_area <- brm(avgfood ~ 1 + area, 
+                    data = fox_dat, 
+                    family = gaussian,
+                    # Here we set the priors that we investigated earlier
+                    # only the intercept has been modified
+                    prior = c(prior(normal(1.5, 0.3), class = Intercept),
+                              prior(normal(0, 2), class = b,),
+                              prior(exponential(1), class = sigma)),
+                    iter = 4000, warmup = 2000, chains = 4, cores = 4, seed = 1234,
+                    file = "output/food_on_area")
+
+summary(food_on_area)
+```
+
+Model output looks pretty good: Rhat = 0, CI for area doesn't include zero–though it *does* for the intercept. The intercept isn't meaningful in this model, so I assume that this isn't important. And there's a positive relationship between the sd of area and sd of food—larger territories, all else being equal, should contain more food (0.88 in unitless area:1.0 in unitless food!). Makes sense.
+
+### Q2.7 Run a model for the impact of food on fox weight
+
+*Now infer the total impact of adding food to a territory. Run a model with* `weight` *as a function of* `avgfood`. *Based on your results, does more food make foxes heavier? In your opinion, is this expected or unexpected? Please explain in two (2) or more sentences.*
+
+```{r}
+food_on_weight <- brm(weight ~ 1 + avgfood, 
+                    data = fox_dat, 
+                    family = gaussian,
+                    # Here we set the priors that we investigated earlier
+                    # only the intercept has been modified
+                    prior = c(prior(normal(1.5, 0.3), class = Intercept),
+                              prior(normal(0, 2), class = b,),
+                              prior(exponential(1), class = sigma)),
+                    iter = 4000, warmup = 2000, chains = 4, cores = 4, seed = 1234,
+                    file = "output/food_on_weight")
+
+summary(food_on_weight)
+```
+
+Interesting! More food does *not* appear to lead to heavier foxes (or, bigger foxes are not eating appreciably more food than smaller ones). Although Rhat=1, the CI does span 0, and the slope estimate is weakly negative (more food, smaller animals). The effect size appears small–if there is one.
+
+### Q2.8 Is there a variable we should condition upon?
+
+The untried variable that, based on our DAG, is expected to have a direct effect on `weight` is `groupsize`. This seems like the next thing to include in our model.
+
+## Add in `groupsize`
+
+### Q2.9: What's your hypothesis about how group size affects fox weight?
+
+Before running the model, how do you think the number of foxes in a group `groupsize` would affect fox weight? Why?
+
+Canids are typically very social...but I'd have guessed foxes to be less so than many or even most other species! Also, we don't know if groupsize is driven by the presence/absence of kits, and lots of young would *really* drive down the association between groupsize and weight. Hmmm. I'm going to guess that **larger group sizes are associated with lower fox weights**.
+
+We're starting with another univariate model:
+
+```{r}
+grpsz_on_weight <- brm(weight ~ 1 + groupsize, 
+                    data = fox_dat, 
+                    family = gaussian,
+                    # Here we set the priors that we investigated earlier
+                    # only the intercept has been modified
+                    prior = c(prior(normal(1.5, 0.3), class = Intercept),
+                              prior(normal(0, 2), class = b,),
+                              prior(exponential(1), class = sigma)),
+                    iter = 4000, warmup = 2000, chains = 4, cores = 4, seed = 1234,
+                    file = "output/grpsz_on_weight")
+
+summary(grpsz_on_weight)
+```
+
+```{r}
+plot(grpsz_on_weight)
+```
+
+Looking at the figures, I feel okay about this. The curves are mostly above or below 0 (0 is possible but low-ish probability), the distributions look great, and the lines look good too. Larger groups of foxes likely do have lower average weights, but the results aren't as compelling as they might be. This suggests that we may be onto something–group size likely is important–but we have evaluate both factors, group size and food consumption, in the model.
+
+Let's really determine the importance of food availability by controling for `groupsize` with a multivariate model:
+
+```{r}
+food_direct <- brm(weight ~ 1 + avgfood + groupsize, 
+                   data = fox_dat,
+                   family = gaussian,
+                   prior = c(prior(normal(1.5, 0.3), class = Intercept),
+                             prior(normal(0, 0.5), class = b,),
+                             prior(exponential(1), class = sigma)),
+                   iter = 4000, warmup = 2000, chains = 4, cores = 4, seed = 1234,
+                   file = "output/food_direct")
+
+```
+
+## Interpret the multiple regression output
+
+```{r}
+summary(food_direct)
+```
+
+### Q2.10a
+
+What are the effects of `avgfood` and `groupsize` now that you have accounted for both variables?
+
+Woo hoo! Now we're getting somewhere: Rhat=0, and we see a much more robust effect of *both* `avefood` and `groupsize`. The effect of `avefood` is 0.47; the effect of `groupsize` is -0.57. Units? I care less and less. Let's plot the model output:
+
+```{r}
+plot(food_direct)
+```
+
+Excellent...posterior distributions, chains, all look great. (Intercept, again, isn't material here.)
+
+### Q2.10b
+
+How does this interpretation change your interpretation from the univariate regressions of each variable separately with `weight`?
+
+These latest results resolved the uninformative univariate result (`food_on_weight.rds`), suggesting, maybe, that more food was associated with lower body weight. I'd anticipated that we might see lower average weights in the bigger groups, something that the univariate model results suggested might be true. These multivariate results (food_direct.rds) show that, of course, higher food consumption is associated with greater body weight, and, as I suspected, there's a negative relationship between group size and body weight. Satisfying!
+
+### Q2.10c
+
+The univariate regression model, relating food consumption to weight, was confounded by the effect of group size, so the equivocal results are not terribly surprising. Group size was a better–if somewhat unintuitive–univariate predictor of weight. Including both of these variables in the multivariate model allowed us to account for the **two** paths in our DAG from avefood to weight. These results were clear and straightforward.
+
+Using priors slightly different from those in the README gave me slightly different results–no surprise, but I don't think they drastically changed the message. I'm still unclear though about if that tweaking of priors is just a heuristic thing for classwork or something that can be legitimately employed in our work.
